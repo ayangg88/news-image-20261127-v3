@@ -17,6 +17,7 @@ network, no randomness: two runs write the same bytes.
 import hashlib
 import os
 import shutil
+import struct
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -25,17 +26,37 @@ DEST_DIR = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
 DEST = os.path.join(DEST_DIR, "entry.png")
 LIMIT = 1_048_576
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+IEND_TRAILER = b"\x00\x00\x00\x00IEND\xaeB`\x82"
+
+
+def check_png(blob):
+    """Return (width, height) or raise ValueError for a broken PNG.
+
+    The gate requires a whole image, so besides the magic bytes and the
+    size limit we confirm the IHDR chunk names 1024x1024 and the file ends
+    with a proper IEND trailer instead of stopping mid-chunk.
+    """
+    if blob[:8] != PNG_MAGIC:
+        raise ValueError("not a PNG file")
+    if len(blob) > LIMIT:
+        raise ValueError(f"{len(blob)} bytes, over the 1 MiB limit")
+    if len(blob) < 33 or blob[12:16] != b"IHDR":
+        raise ValueError("missing IHDR chunk")
+    width, height = struct.unpack(">II", blob[16:24])
+    if (width, height) != (1024, 1024):
+        raise ValueError(f"image is {width}x{height}, expected 1024x1024")
+    if not blob.endswith(IEND_TRAILER):
+        raise ValueError("missing IEND trailer: not a whole PNG")
+    return width, height
 
 
 def main():
     with open(SOURCE, "rb") as handle:
         blob = handle.read()
-    if blob[:8] != PNG_MAGIC:
-        print("entry.png is not a PNG file", file=sys.stderr)
-        return 1
-    if len(blob) > LIMIT:
-        print(f"entry.png is {len(blob)} bytes, over the 1 MiB limit",
-              file=sys.stderr)
+    try:
+        width, height = check_png(blob)
+    except ValueError as exc:
+        print(f"entry.png rejected: {exc}", file=sys.stderr)
         return 1
     os.makedirs(DEST_DIR, exist_ok=True)
     shutil.copyfile(SOURCE, DEST)
@@ -45,7 +66,8 @@ def main():
         print("written file does not match entry.png", file=sys.stderr)
         return 1
     digest = hashlib.sha256(blob).hexdigest()
-    print(f"wrote {DEST} ({len(blob)} bytes, sha256 {digest})")
+    print(f"wrote {DEST} ({width}x{height}, {len(blob)} bytes, "
+          f"sha256 {digest})")
     return 0
 
 
